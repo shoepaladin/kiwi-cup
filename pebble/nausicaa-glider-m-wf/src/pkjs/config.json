@@ -1,65 +1,121 @@
 [
   {
     "type": "heading",
-    "defaultValue": "Nausicaa Watchface Settings"
+    "defaultValue": "Nausicaa Glider"
+  },
+  {
+    "type": "text",
+    "defaultValue": "Configure colors, time format, font size, temperature unit, and step granularity."
   },
   {
     "type": "section",
     "items": [
       {
         "type": "heading",
-        "defaultValue": "Theme Settings"
+        "defaultValue": "Appearance"
       },
       {
         "type": "color",
         "messageKey": "BackgroundColor",
-        "defaultValue": "0x1A1C1E",
-        "label": "Background Color"
-      },
-      {
-        "type": "select",
-        "messageKey": "TimeFormat",
-        "defaultValue": 0,
-        "label": "Time Display Format",
-        "options": [
-          { "label": "Watch System Default", "value": 0 },
-          { "label": "Force 12-Hour", "value": 1 },
-          { "label": "Force 24-Hour", "value": 2 }
-        ]
+        "label": "Background Color",
+        "defaultValue": "0x000000",
+        "sunlight": true,
+        "allowGray": true
       },
       {
         "type": "select",
         "messageKey": "TimeFontSize",
+        "label": "Time Font Size",
         "defaultValue": 2,
-        "label": "Time Text Size",
         "options": [
-          { "label": "Small Typography", "value": 0 },
-          { "label": "Medium Typography", "value": 1 },
-          { "label": "Large Typography", "value": 2 },
-          { "label": "Extra Large (Oversized)", "value": 3 }
+          {
+            "label": "Small",
+            "value": 0
+          },
+          {
+            "label": "Medium",
+            "value": 1
+          },
+          {
+            "label": "Large",
+            "value": 2
+          },
+          {
+            "label": "XL",
+            "value": 3
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      {
+        "type": "heading",
+        "defaultValue": "Time & Weather"
+      },
+      {
+        "type": "select",
+        "messageKey": "TimeFormat",
+        "label": "Time Format",
+        "defaultValue": 0,
+        "options": [
+          {
+            "label": "Use System Setting",
+            "value": 0
+          },
+          {
+            "label": "12 Hour",
+            "value": 1
+          },
+          {
+            "label": "24 Hour",
+            "value": 2
+          }
         ]
       },
       {
         "type": "select",
         "messageKey": "TemperatureUnit",
+        "label": "Temperature Unit",
         "defaultValue": 0,
-        "label": "Weather Temperature Metrics",
         "options": [
-          { "label": "Fahrenheit (°F)", "value": 0 },
-          { "label": "Celsius (°C)", "value": 1 }
+          {
+            "label": "Fahrenheit (°F)",
+            "value": 0
+          },
+          {
+            "label": "Celsius (°C)",
+            "value": 1
+          }
         ]
+      }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      {
+        "type": "heading",
+        "defaultValue": "Steps"
       },
       {
         "type": "input",
         "messageKey": "StepsPerChevron",
-        "defaultValue": "2000",
-        "label": "Steps per chevron",
-        "attributes": { "type": "number", "min": 100, "max": 100000 }
+        "label": "Steps per Chevron",
+        "defaultValue": "1000",
+        "attributes": {
+          "type": "number",
+          "min": 100,
+          "max": 100000,
+          "step": 100
+        }
       }
     ]
   },
   {
     "type": "submit",
-    "value": "Save Settings Configurations"
+    "defaultValue": "Save Settings"
   }
 ]
