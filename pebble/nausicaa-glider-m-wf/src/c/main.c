@@ -20,7 +20,7 @@ static int s_bg_color = 0x1A1C1E;
 static int s_time_format = 0;        // 0: System, 1: 12h, 2: 24h
 static int s_font_size_choice = 2;   // 0=S, 1=M, 2=L (default), 3=XL
 static int s_temp_unit = 0;          // 0: F, 1: C
-static int s_steps_per_chevron = 2000;
+static int s_steps_per_chevron = 1000;
 static int s_temp_celsius = 0x7FFFFFFF;  // sentinel: not yet set
 static int s_current_steps = -1;  // -1 until first read, so 0 still draws
 static bool s_bt_connected = true;
@@ -414,7 +414,7 @@ static void main_window_load(Window *window) {
     s_temp_celsius = persist_read_int(MESSAGE_KEY_Temperature);
   if (persist_exists(MESSAGE_KEY_StepsPerChevron))
     s_steps_per_chevron = persist_read_int(MESSAGE_KEY_StepsPerChevron);
-  if (s_steps_per_chevron < 100) s_steps_per_chevron = 2000;  // sanity
+  if (s_steps_per_chevron < 100) s_steps_per_chevron = 1000;  // sanity
 
   s_bt_connected = connection_service_peek_pebble_app_connection();
 
