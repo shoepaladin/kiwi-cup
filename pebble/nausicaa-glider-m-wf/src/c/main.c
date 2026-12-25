@@ -16,13 +16,13 @@ static char s_steps_buf[16];
 static char s_temp_buf[16];
 
 // Configuration state with defaults.
-static int s_bg_color = 0x1A1C1E;
+static int s_bg_color = 0x000000;
 static int s_time_format = 0;        // 0: System, 1: 12h, 2: 24h
 static int s_font_size_choice = 2;   // 0=S, 1=M, 2=L (default), 3=XL
 static int s_temp_unit = 0;          // 0: F, 1: C
-static int s_steps_per_chevron = 2000;
+static int s_steps_per_chevron = 1000;
 static int s_temp_celsius = 0x7FFFFFFF;  // sentinel: not yet set
-static int s_current_steps = 0;
+static int s_current_steps = -1;  // -1 until first read, so 0 still draws
 static bool s_bt_connected = true;
 static GColor s_current_text_color;  // initialized in apply_theme()
 
@@ -216,11 +216,12 @@ static void render_temperature() {
 static void update_steps() {
   HealthServiceAccessibilityMask mask =
       health_service_metric_accessible(HealthMetricStepCount, time(NULL), time(NULL));
+  int new_steps = 0;
   if (mask & HealthServiceAccessibilityMaskAvailable) {
-    s_current_steps = (int)health_service_sum_today(HealthMetricStepCount);
-  } else {
-    s_current_steps = 0;
+    new_steps = (int)health_service_sum_today(HealthMetricStepCount);
   }
+  if (new_steps == s_current_steps) return;
+  s_current_steps = new_steps;
   snprintf(s_steps_buf, sizeof(s_steps_buf), "%d", s_current_steps);
   if (s_chevron_layer) layer_mark_dirty(s_chevron_layer);
 }
@@ -235,6 +236,10 @@ static void battery_update_proc(Layer *layer, GContext *ctx) {
   GRect fill_rect = GRect(0, 0, width, bounds.size.h);
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, fill_rect, 0, GCornerNone);
+}
+
+static void battery_handler(BatteryChargeState state) {
+  if (s_battery_layer) layer_mark_dirty(s_battery_layer);
 }
 
 static void apply_font_configuration() {
@@ -252,6 +257,11 @@ static void apply_font_configuration() {
 // ---------------------------------------------------------------------------
 // AppMessage inbox. JS sends raw Celsius integer in "Temperature".
 // ---------------------------------------------------------------------------
+// Clay sends dropdown and text-field values as strings; accept either form.
+static int tuple_to_int(const Tuple *t) {
+  return t->type == TUPLE_CSTRING ? atoi(t->value->cstring) : (int)t->value->int32;
+}
+
 static void inbox_received_callback(DictionaryIterator *iterator, void *context) {
   Tuple *bg_t = dict_find(iterator, MESSAGE_KEY_BackgroundColor);
   if (bg_t) {
@@ -261,19 +271,19 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
 
   Tuple *fmt_t = dict_find(iterator, MESSAGE_KEY_TimeFormat);
   if (fmt_t) {
-    s_time_format = fmt_t->value->int32;
+    s_time_format = tuple_to_int(fmt_t);
     persist_write_int(MESSAGE_KEY_TimeFormat, s_time_format);
   }
 
   Tuple *sz_t = dict_find(iterator, MESSAGE_KEY_TimeFontSize);
   if (sz_t) {
-    s_font_size_choice = sz_t->value->int32;
+    s_font_size_choice = tuple_to_int(sz_t);
     persist_write_int(MESSAGE_KEY_TimeFontSize, s_font_size_choice);
   }
 
   Tuple *unit_t = dict_find(iterator, MESSAGE_KEY_TemperatureUnit);
   if (unit_t) {
-    s_temp_unit = unit_t->value->int32;
+    s_temp_unit = tuple_to_int(unit_t);
     persist_write_int(MESSAGE_KEY_TemperatureUnit, s_temp_unit);
   }
 
@@ -285,13 +295,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
 
   Tuple *spc_t = dict_find(iterator, MESSAGE_KEY_StepsPerChevron);
   if (spc_t) {
-    int v;
-    // Clay sends the input field as a CString; tolerate either.
-    if (spc_t->type == TUPLE_CSTRING) {
-      v = atoi(spc_t->value->cstring);
-    } else {
-      v = (int)spc_t->value->int32;
-    }
+    int v = tuple_to_int(spc_t);
     if (v < 100) v = 100;        // guardrails
     if (v > 100000) v = 100000;
     s_steps_per_chevron = v;
@@ -410,7 +414,7 @@ static void main_window_load(Window *window) {
     s_temp_celsius = persist_read_int(MESSAGE_KEY_Temperature);
   if (persist_exists(MESSAGE_KEY_StepsPerChevron))
     s_steps_per_chevron = persist_read_int(MESSAGE_KEY_StepsPerChevron);
-  if (s_steps_per_chevron < 100) s_steps_per_chevron = 2000;  // sanity
+  if (s_steps_per_chevron < 100) s_steps_per_chevron = 1000;  // sanity
 
   s_bt_connected = connection_service_peek_pebble_app_connection();
 
@@ -452,6 +456,7 @@ static void init() {
   window_stack_push(s_main_window, true);
 
   tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
+  battery_state_service_subscribe(battery_handler);
   app_message_register_inbox_received(inbox_received_callback);
   app_message_open(256, 256);
 
@@ -465,6 +470,7 @@ static void deinit() {
   APP_LOG(APP_LOG_LEVEL_INFO, "Nausicaa deinit() starting");
   connection_service_unsubscribe();
   tick_timer_service_unsubscribe();
+  battery_state_service_unsubscribe();
   app_message_deregister_callbacks();
   if (s_main_window) {
     window_destroy(s_main_window);
