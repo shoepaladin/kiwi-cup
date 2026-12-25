@@ -16,7 +16,7 @@ static char s_steps_buf[16];
 static char s_temp_buf[16];
 
 // Configuration state with defaults.
-static int s_bg_color = 0x1A1C1E;
+static int s_bg_color = 0x000000;
 static int s_time_format = 0;        // 0: System, 1: 12h, 2: 24h
 static int s_font_size_choice = 2;   // 0=S, 1=M, 2=L (default), 3=XL
 static int s_temp_unit = 0;          // 0: F, 1: C
