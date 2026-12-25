@@ -22,7 +22,7 @@ static int s_font_size_choice = 2;   // 0=S, 1=M, 2=L (default), 3=XL
 static int s_temp_unit = 0;          // 0: F, 1: C
 static int s_steps_per_chevron = 2000;
 static int s_temp_celsius = 0x7FFFFFFF;  // sentinel: not yet set
-static int s_current_steps = 0;
+static int s_current_steps = -1;  // -1 until first read, so 0 still draws
 static bool s_bt_connected = true;
 static GColor s_current_text_color;  // initialized in apply_theme()
 
@@ -216,11 +216,12 @@ static void render_temperature() {
 static void update_steps() {
   HealthServiceAccessibilityMask mask =
       health_service_metric_accessible(HealthMetricStepCount, time(NULL), time(NULL));
+  int new_steps = 0;
   if (mask & HealthServiceAccessibilityMaskAvailable) {
-    s_current_steps = (int)health_service_sum_today(HealthMetricStepCount);
-  } else {
-    s_current_steps = 0;
+    new_steps = (int)health_service_sum_today(HealthMetricStepCount);
   }
+  if (new_steps == s_current_steps) return;
+  s_current_steps = new_steps;
   snprintf(s_steps_buf, sizeof(s_steps_buf), "%d", s_current_steps);
   if (s_chevron_layer) layer_mark_dirty(s_chevron_layer);
 }
@@ -235,6 +236,10 @@ static void battery_update_proc(Layer *layer, GContext *ctx) {
   GRect fill_rect = GRect(0, 0, width, bounds.size.h);
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, fill_rect, 0, GCornerNone);
+}
+
+static void battery_handler(BatteryChargeState state) {
+  if (s_battery_layer) layer_mark_dirty(s_battery_layer);
 }
 
 static void apply_font_configuration() {
@@ -452,6 +457,7 @@ static void init() {
   window_stack_push(s_main_window, true);
 
   tick_timer_service_subscribe(MINUTE_UNIT, tick_handler);
+  battery_state_service_subscribe(battery_handler);
   app_message_register_inbox_received(inbox_received_callback);
   app_message_open(256, 256);
 
@@ -465,6 +471,7 @@ static void deinit() {
   APP_LOG(APP_LOG_LEVEL_INFO, "Nausicaa deinit() starting");
   connection_service_unsubscribe();
   tick_timer_service_unsubscribe();
+  battery_state_service_unsubscribe();
   app_message_deregister_callbacks();
   if (s_main_window) {
     window_destroy(s_main_window);
