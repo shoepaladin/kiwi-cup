@@ -5,7 +5,9 @@ var clay = null;
 try {
   var Clay = require('pebble-clay');
   var clayConfig = require('./config.json');
-  clay = new Clay(clayConfig);
+  // Events are handled below; letting Clay register its own too would open and
+  // send everything twice.
+  clay = new Clay(clayConfig, null, { autoHandleEvents: false });
 } catch (e) {
   console.log('Clay init failed: ' + e);
 }
@@ -55,9 +57,7 @@ Pebble.addEventListener('ready', function () {
   triggerLocationLookup();
 });
 
-// Manual showConfiguration handler. Clay normally registers this itself, but
-// if its auto-registration fails silently (the common cause of the gear-
-// button doing nothing) this guarantees the settings page still opens.
+// Open the settings page.
 Pebble.addEventListener('showConfiguration', function () {
   if (clay && typeof clay.generateUrl === 'function') {
     Pebble.openURL(clay.generateUrl());
@@ -66,10 +66,8 @@ Pebble.addEventListener('showConfiguration', function () {
   }
 });
 
-// When the user closes the Clay settings webview, parse the response and
-// forward each setting to the watch as an AppMessage. Clay does this
-// automatically too, but doing it explicitly is harmless and protects
-// against the same auto-registration failure as above.
+// When the settings page closes, parse the response and forward each setting
+// to the watch as an AppMessage.
 Pebble.addEventListener('webviewclosed', function (e) {
   if (!e || !e.response) return;
   if (!clay || typeof clay.getSettings !== 'function') {

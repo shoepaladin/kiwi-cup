@@ -257,6 +257,11 @@ static void apply_font_configuration() {
 // ---------------------------------------------------------------------------
 // AppMessage inbox. JS sends raw Celsius integer in "Temperature".
 // ---------------------------------------------------------------------------
+// Clay sends dropdown and text-field values as strings; accept either form.
+static int tuple_to_int(const Tuple *t) {
+  return t->type == TUPLE_CSTRING ? atoi(t->value->cstring) : (int)t->value->int32;
+}
+
 static void inbox_received_callback(DictionaryIterator *iterator, void *context) {
   Tuple *bg_t = dict_find(iterator, MESSAGE_KEY_BackgroundColor);
   if (bg_t) {
@@ -266,19 +271,19 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
 
   Tuple *fmt_t = dict_find(iterator, MESSAGE_KEY_TimeFormat);
   if (fmt_t) {
-    s_time_format = fmt_t->value->int32;
+    s_time_format = tuple_to_int(fmt_t);
     persist_write_int(MESSAGE_KEY_TimeFormat, s_time_format);
   }
 
   Tuple *sz_t = dict_find(iterator, MESSAGE_KEY_TimeFontSize);
   if (sz_t) {
-    s_font_size_choice = sz_t->value->int32;
+    s_font_size_choice = tuple_to_int(sz_t);
     persist_write_int(MESSAGE_KEY_TimeFontSize, s_font_size_choice);
   }
 
   Tuple *unit_t = dict_find(iterator, MESSAGE_KEY_TemperatureUnit);
   if (unit_t) {
-    s_temp_unit = unit_t->value->int32;
+    s_temp_unit = tuple_to_int(unit_t);
     persist_write_int(MESSAGE_KEY_TemperatureUnit, s_temp_unit);
   }
 
@@ -290,13 +295,7 @@ static void inbox_received_callback(DictionaryIterator *iterator, void *context)
 
   Tuple *spc_t = dict_find(iterator, MESSAGE_KEY_StepsPerChevron);
   if (spc_t) {
-    int v;
-    // Clay sends the input field as a CString; tolerate either.
-    if (spc_t->type == TUPLE_CSTRING) {
-      v = atoi(spc_t->value->cstring);
-    } else {
-      v = (int)spc_t->value->int32;
-    }
+    int v = tuple_to_int(spc_t);
     if (v < 100) v = 100;        // guardrails
     if (v > 100000) v = 100000;
     s_steps_per_chevron = v;
