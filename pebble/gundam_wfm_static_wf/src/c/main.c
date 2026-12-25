@@ -129,6 +129,7 @@ static GFont         s_time_font_custom;
 static TextLayer    *s_bt_alert_layer;
 static char          s_time_buf[8];
 static char          s_date_buf[24];
+static int           s_date_key = -1;  // day shown in s_date_buf; -1 = reformat
 
 // Step-progress arc layer: drawn BEHIND the sprite. Hidden only when step_goal == 0.
 static Layer        *s_arc_layer;
@@ -138,6 +139,7 @@ static BatteryChargeState s_battery_state;
 static TextLayer    *s_steps_layer;
 static char          s_steps_text[24];
 static int           s_steps_count = 0;
+static int           s_last_filled_ticks = -1;  // arc bucket last drawn (0-24)
 
 // =============================================================================
 // Sprite — static single bitmap per suit
@@ -246,8 +248,14 @@ static void update_time_and_date(void) {
   }
   text_layer_set_text(s_time_layer, s_time_buf);
 
-  format_date(t);
-  text_layer_set_text(s_date_layer, s_date_buf);
+  // Year is part of the key so a clock jump to the same day of another month
+  // or year still updates.
+  int date_key = t->tm_year * 1000 + t->tm_yday;
+  if (date_key != s_date_key) {
+    s_date_key = date_key;
+    format_date(t);
+    text_layer_set_text(s_date_layer, s_date_buf);
+  }
 }
 
 static void tick_handler(struct tm *tick_time, TimeUnits units) {
@@ -270,21 +278,23 @@ static bool battery_is_low(void) {
 
 static void battery_handler(BatteryChargeState state) {
   s_battery_state = state;
-  if (s_arc_layer) layer_mark_dirty(s_arc_layer);
   refresh_steps_display();
 }
 
 // Decides what to show in the steps row: battery warning when low, step count otherwise.
 static void refresh_steps_display(void) {
   if (!s_steps_layer) return;
+  char text[sizeof(s_steps_text)];
   if (battery_is_low()) {
     int pct = s_battery_state.charge_percent;
     if (pct < 0)   pct = 0;
     if (pct > 100) pct = 100;
-    snprintf(s_steps_text, sizeof(s_steps_text), "PARTICLES LOW: %d%%", pct);
+    snprintf(text, sizeof(text), "PARTICLES LOW: %d%%", pct);
   } else {
-    snprintf(s_steps_text, sizeof(s_steps_text), "%d steps", s_steps_count);
+    snprintf(text, sizeof(text), "%d steps", s_steps_count);
   }
+  if (strcmp(text, s_steps_text) == 0) return;
+  memcpy(s_steps_text, text, sizeof(s_steps_text));
   text_layer_set_text(s_steps_layer, s_steps_text);
 }
 
@@ -297,6 +307,15 @@ static void refresh_steps_display(void) {
 #define ARC_START_ANGLE ((int32_t)((int64_t)TRIG_MAX_ANGLE * 240 / 360))
 #define ARC_SWEEP_ANGLE ((int32_t)((int64_t)TRIG_MAX_ANGLE * 240 / 360))
 
+// How many of the ticks are filled for the current step count.
+static int filled_ticks(void) {
+  uint32_t goal = s_settings.step_goal;
+  if (goal == 0) return 0;
+  uint32_t steps = (uint32_t)(s_steps_count < 0 ? 0 : s_steps_count);
+  uint64_t filled = (uint64_t)steps * ARC_TICKS / goal;
+  return filled > ARC_TICKS ? ARC_TICKS : (int)filled;
+}
+
 static void arc_update_proc(Layer *layer, GContext *ctx) {
   if (s_settings.step_goal == 0) return;
 
@@ -306,10 +325,7 @@ static void arc_update_proc(Layer *layer, GContext *ctx) {
   int inner_r = outer_r - 10;  // tick length = 10px
   if (inner_r < 4) return;
 
-  uint32_t goal  = s_settings.step_goal;
-  uint32_t steps = (uint32_t)(s_steps_count < 0 ? 0 : s_steps_count);
-  int filled = (int)((uint64_t)steps * ARC_TICKS / goal);
-  if (filled > ARC_TICKS) filled = ARC_TICKS;
+  int filled = filled_ticks();
 
   graphics_context_set_stroke_color(ctx, s_text_color);
 
@@ -344,7 +360,11 @@ static void update_steps(void) {
   s_steps_count = 0;
 #endif
   refresh_steps_display();
-  if (s_arc_layer) layer_mark_dirty(s_arc_layer);
+  int filled = filled_ticks();
+  if (s_arc_layer && filled != s_last_filled_ticks) {
+    s_last_filled_ticks = filled;
+    layer_mark_dirty(s_arc_layer);
+  }
 }
 
 #if defined(PBL_HEALTH)
@@ -386,6 +406,7 @@ static void apply_settings_to_ui(void) {
           "[BUG3] apply_settings_to_ui: fresh battery peek => pct=%d charging=%d",
           s_battery_state.charge_percent, (int)s_battery_state.is_charging);
 
+  s_date_key = -1;  // the date format may have changed
   update_time_and_date();
   update_steps();
   apply_theme();

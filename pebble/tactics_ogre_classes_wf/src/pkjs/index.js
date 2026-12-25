@@ -110,7 +110,25 @@ function fetchWeather(lat, lon, attempt) {
 }
 
 // ─── Entry point ─────────────────────────────────────────────────────
+// Clay saves the last submitted settings in localStorage. With nothing saved
+// the watch is on its default layout, which includes a weather row.
+function weatherWanted() {
+  try {
+    var s = JSON.parse(localStorage.getItem('clay-settings'));
+    if (!s || s.Row0Stat === undefined) return true;
+    return [s.Row0Stat, s.Row1Stat, s.Row2Stat].some(function(v) {
+      return String(v) === '8';
+    });
+  } catch (e) {
+    return true;
+  }
+}
+
 function updateWeather() {
+  if (!weatherWanted()) {
+    log('no row shows weather, skipping');
+    return;
+  }
   if (fetchInFlight) {
     log('fetch already in flight, skipping');
     return;

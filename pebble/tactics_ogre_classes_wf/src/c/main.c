@@ -11,6 +11,9 @@
 #define WEATHER_MAX_AGE_SECS (3 * 60 * 60)
 // How often the watch asks the phone for a new reading.
 #define WEATHER_REFRESH_SECS (30 * 60)
+// While the reading is stale or the phone is offline, wait 5, then 15, then
+// 30 minutes between attempts.
+static const int WEATHER_BACKOFF_SECS[] = {5 * 60, 15 * 60, 30 * 60};
 
 #define SPRITE_W 51
 #define SPRITE_H 96
@@ -50,7 +53,11 @@ typedef struct {
 } WeatherState;
 
 static WeatherState s_weather = {0, 0};
-static time_t s_last_weather_request = 0;
+static time_t s_last_weather_request = 0;   // last attempt, sent or not
+static int s_weather_backoff = 0;            // index into WEATHER_BACKOFF_SECS
+#if defined(PBL_HEALTH)
+static bool s_health_subscribed = false;
+#endif
 
 static int s_step_count = 0;
 static int s_distance_m = 0;         // walked distance today, meters
@@ -59,6 +66,10 @@ static int s_battery_percent = 0;
 static bool s_bt_connected = false;
 static int s_heart_rate = 0;         // last heart-rate sample in BPM (0 = none)
 static char s_stat_text[NUM_ROWS][32];
+// Cached ladder rung per row (-1 = re-measure on next draw) and, for the
+// right-aligned row, the text width at that rung.
+static int s_font_level[NUM_ROWS] = {-1, -1, -1};
+static int s_text_width[NUM_ROWS];
 
 // Maps [class_id][gender] -> resource id.
 // For unique heroes (no gender), both columns point to the same resource.
@@ -79,6 +90,19 @@ static const uint32_t SPRITE_RESOURCES[NUM_CLASSES][2] = {
   {RESOURCE_ID_SPRITE_DIEGO,                 RESOURCE_ID_SPRITE_DIEGO},                 // 13
   {RESOURCE_ID_SPRITE_CANOPUS,               RESOURCE_ID_SPRITE_CANOPUS}                // 14
 };
+
+// ─── Which stats are on screen ─────────────────────────────────────
+static bool uses_stat(uint8_t stat_type) {
+  for (int i = 0; i < NUM_ROWS; i++) {
+    if (s_config.rows[i].stat_type == stat_type) return true;
+  }
+  return false;
+}
+
+// Steps (4), distance (6), calories (7), heart rate (9).
+static bool uses_health(void) {
+  return uses_stat(4) || uses_stat(6) || uses_stat(7) || uses_stat(9);
+}
 
 // ─── Drawing ───────────────────────────────────────────────────────
 
@@ -231,19 +255,24 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
                           : (is_emery ? ARRAY_LENGTH(STAT_LADDER_EMERY)
                                       : ARRAY_LENGTH(STAT_LADDER));
 
-    // Walk down the ladder until the string fits (or we hit the smallest).
-    GFont num_font = NULL, letter_font = NULL;
-    int num_h = 0, letter_h = 0;
-    for (int s = 0; s < levels; s++) {
-      GFont nf = fonts_get_system_font(ladder[s].num_key);
-      GFont lf = fonts_get_system_font(ladder[s].letter_key);
-      if (s == levels - 1 ||
-          measure_mixed_width(s_stat_text[i], nf, lf) <= max_w) {
-        num_font = nf;    num_h = ladder[s].num_h;
-        letter_font = lf; letter_h = ladder[s].letter_h;
-        break;
+    // Walk down the ladder until the string fits (or we hit the smallest),
+    // only when the text or config has changed since the last draw.
+    if (s_font_level[i] < 0) {
+      for (int s = 0; s < levels; s++) {
+        int width = measure_mixed_width(s_stat_text[i],
+            fonts_get_system_font(ladder[s].num_key),
+            fonts_get_system_font(ladder[s].letter_key));
+        if (s == levels - 1 || width <= max_w) {
+          s_font_level[i] = s;
+          s_text_width[i] = width;
+          break;
+        }
       }
     }
+    const FontLevel *level = &ladder[s_font_level[i]];
+    GFont num_font = fonts_get_system_font(level->num_key);
+    GFont letter_font = fonts_get_system_font(level->letter_key);
+    int num_h = level->num_h, letter_h = level->letter_h;
 
     // Baseline = vertical center of row, anchored to tallest font
     int max_h = num_h > letter_h ? num_h : letter_h;
@@ -253,8 +282,7 @@ static void canvas_update_proc(Layer *layer, GContext *ctx) {
     // left rows where the text sits immediately right of the sprite.
     int draw_x = text_x;
     if (icon_on_right) {
-      int tw = measure_mixed_width(s_stat_text[i], num_font, letter_font);
-      draw_x = text_x + max_w - tw;
+      draw_x = text_x + max_w - s_text_width[i];
       if (draw_x < text_x) draw_x = text_x;
     }
 
@@ -275,18 +303,46 @@ static bool weather_is_fresh(void) {
 // restarted at the phone's discretion, so a JS-side interval alone will
 // silently stop delivering.
 static void request_weather(void) {
-  if (!connection_service_peek_pebble_app_connection()) return;
+  // Recorded before the connection check so offline attempts back off too.
+  s_last_weather_request = time(NULL);
+
+  if (!connection_service_peek_pebble_app_connection()) {
+    APP_LOG(APP_LOG_LEVEL_DEBUG, "Weather request skipped: phone offline");
+    return;
+  }
 
   DictionaryIterator *out;
   if (app_message_outbox_begin(&out) != APP_MSG_OK) return;
   dict_write_uint8(out, MESSAGE_KEY_WeatherRequest, 1);
-  if (app_message_outbox_send() == APP_MSG_OK) {
-    s_last_weather_request = time(NULL);
+  app_message_outbox_send();
+}
+
+// Called every minute: send a request if one is due.
+static void poll_weather(void) {
+  if (!uses_stat(8)) return;
+
+  bool fresh = weather_is_fresh();
+  int wait = fresh ? WEATHER_REFRESH_SECS
+                   : WEATHER_BACKOFF_SECS[s_weather_backoff];
+  if (time(NULL) - s_last_weather_request < wait) return;
+
+  if (!fresh && s_weather_backoff < (int)ARRAY_LENGTH(WEATHER_BACKOFF_SECS) - 1) {
+    s_weather_backoff++;
   }
+  APP_LOG(APP_LOG_LEVEL_DEBUG, "Weather request due (fresh=%d, waited %ds)",
+          (int)fresh, wait);
+  request_weather();
+}
+
+// Request immediately and restart the backoff sequence.
+static void request_weather_now(void) {
+  if (!uses_stat(8)) return;
+  s_weather_backoff = 0;
+  request_weather();
 }
 
 // ─── Stat text formatting ──────────────────────────────────────────
-static void update_stat_text(int row_idx) {
+static void format_stat_text(int row_idx) {
   RowConfig *row = &s_config.rows[row_idx];
   time_t now = time(NULL);
   struct tm *t = localtime(&now);
@@ -353,6 +409,16 @@ static void update_stat_text(int row_idx) {
   }
 }
 
+// Reformat one row. Returns true if the visible string changed.
+static bool update_stat_text(int row_idx) {
+  char previous[sizeof(s_stat_text[0])];
+  memcpy(previous, s_stat_text[row_idx], sizeof(previous));
+  format_stat_text(row_idx);
+  if (strcmp(previous, s_stat_text[row_idx]) == 0) return false;
+  s_font_level[row_idx] = -1;
+  return true;
+}
+
 // ─── Sprite loading ────────────────────────────────────────────────
 static void load_sprite(int row_idx) {
   if (s_sprite_bitmaps[row_idx]) {
@@ -382,19 +448,23 @@ static int health_sum_today(HealthMetric metric) {
 }
 #endif
 
+// Query only the metrics that a row is showing.
 static void update_health_stats(void) {
 #if defined(PBL_HEALTH)
-  s_step_count  = health_sum_today(HealthMetricStepCount);
-  s_distance_m  = health_sum_today(HealthMetricWalkedDistanceMeters);
-  s_calories    = health_sum_today(HealthMetricActiveKCalories)
-                + health_sum_today(HealthMetricRestingKCalories);
-
-  time_t now = time(NULL);
-  if (health_service_metric_accessible(HealthMetricHeartRateBPM, now, now)
-        & HealthServiceAccessibilityMaskAvailable) {
-    s_heart_rate = (int)health_service_peek_current_value(HealthMetricHeartRateBPM);
-  } else {
-    s_heart_rate = 0;
+  if (uses_stat(4)) s_step_count = health_sum_today(HealthMetricStepCount);
+  if (uses_stat(6)) s_distance_m = health_sum_today(HealthMetricWalkedDistanceMeters);
+  if (uses_stat(7)) {
+    s_calories = health_sum_today(HealthMetricActiveKCalories)
+               + health_sum_today(HealthMetricRestingKCalories);
+  }
+  if (uses_stat(9)) {
+    time_t now = time(NULL);
+    if (health_service_metric_accessible(HealthMetricHeartRateBPM, now, now)
+          & HealthServiceAccessibilityMaskAvailable) {
+      s_heart_rate = (int)health_service_peek_current_value(HealthMetricHeartRateBPM);
+    } else {
+      s_heart_rate = 0;
+    }
   }
 #else
   s_step_count = 0;
@@ -409,10 +479,11 @@ static void update_all_stats() {
   BatteryChargeState charge = battery_state_service_peek();
   s_battery_percent = charge.charge_percent;
   s_bt_connected = connection_service_peek_pebble_app_connection();
+  bool changed = false;
   for (int i = 0; i < NUM_ROWS; i++) {
-    update_stat_text(i);
+    if (update_stat_text(i)) changed = true;
   }
-  layer_mark_dirty(s_canvas_layer);
+  if (changed) layer_mark_dirty(s_canvas_layer);
 }
 
 static void reload_all_sprites() {
@@ -453,7 +524,10 @@ static uint8_t read_uint8(DictionaryIterator *iter, uint32_t key, uint8_t fallba
   return (uint8_t)t->value->int32;
 }
 
+static void update_health_subscription(void);
+
 static void inbox_received_handler(DictionaryIterator *iter, void *context) {
+  bool had_weather = uses_stat(8);
   s_config.rows[0].class_id  = read_uint8(iter, MESSAGE_KEY_Row0Class,  s_config.rows[0].class_id);
   s_config.rows[0].gender    = read_uint8(iter, MESSAGE_KEY_Row0Gender, s_config.rows[0].gender);
   s_config.rows[0].stat_type = read_uint8(iter, MESSAGE_KEY_Row0Stat,   s_config.rows[0].stat_type);
@@ -473,11 +547,21 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
         ? atoi(wt->value->cstring) : (int32_t)wt->value->int32;
     s_weather.fetched_at = (int32_t)time(NULL);
     save_weather();
+    s_weather_backoff = 0;
   }
 
   save_config();
+  update_health_subscription();
   reload_all_sprites();
+  // Rows may have switched stat (and so font ladder) or sprite, so re-measure
+  // and redraw even if no string changed.
+  for (int i = 0; i < NUM_ROWS; i++) s_font_level[i] = -1;
   update_all_stats();
+  layer_mark_dirty(s_canvas_layer);
+
+  // A row was just switched to weather: don't leave it at "--" until the
+  // next scheduled poll.
+  if (!had_weather && !wt) request_weather_now();
 }
 
 // Without these, a message that never arrives looks identical to a message
@@ -499,14 +583,7 @@ static void outbox_sent_handler(DictionaryIterator *iter, void *context) {
 // ─── Service callbacks ─────────────────────────────────────────────
 static void tick_handler(struct tm *tick_time, TimeUnits units_changed) {
   update_all_stats();
-
-  // Re-ask the phone once the current reading is due for a refresh. Retried
-  // every minute while the reading is stale, so a dropped request or a
-  // suspended JS runtime recovers on its own.
-  time_t now = time(NULL);
-  bool due = (now - s_last_weather_request) >= WEATHER_REFRESH_SECS;
-  if (!weather_is_fresh() && (now - s_last_weather_request) >= 60) due = true;
-  if (due) request_weather();
+  poll_weather();
 }
 
 static void battery_callback(BatteryChargeState state) {
@@ -515,20 +592,36 @@ static void battery_callback(BatteryChargeState state) {
 }
 
 static void bt_callback(bool connected) {
-  bool was_connected = s_bt_connected;
-  s_bt_connected = connected;
   update_all_stats();
   // The phone just came back — grab a reading rather than waiting for the
   // next scheduled refresh.
-  if (connected && !was_connected) request_weather();
+  if (connected) request_weather_now();
 }
 
+#if defined(PBL_HEALTH)
 static void health_handler(HealthEventType event, void *context) {
+  bool movement = uses_stat(4) || uses_stat(6) || uses_stat(7);
   if (event == HealthEventSignificantUpdate ||
-      event == HealthEventMovementUpdate ||
-      event == HealthEventHeartRateUpdate) {
+      (event == HealthEventMovementUpdate && movement) ||
+      (event == HealthEventHeartRateUpdate && uses_stat(9))) {
     update_all_stats();
   }
+}
+#endif
+
+// Listen for health events only while a row shows a health stat.
+static void update_health_subscription(void) {
+#if defined(PBL_HEALTH)
+  bool wanted = uses_health();
+  if (wanted == s_health_subscribed) return;
+  if (wanted) {
+    s_health_subscribed = health_service_events_subscribe(health_handler, NULL);
+  } else {
+    health_service_events_unsubscribe();
+    s_health_subscribed = false;
+  }
+  APP_LOG(APP_LOG_LEVEL_DEBUG, "Health events subscribed: %d", (int)s_health_subscribed);
+#endif
 }
 
 // ─── Window lifecycle ──────────────────────────────────────────────
@@ -571,10 +664,9 @@ static void init() {
   connection_service_subscribe((ConnectionHandlers) {
     .pebble_app_connection_handler = bt_callback
   });
-  health_service_events_subscribe(health_handler, NULL);
+  update_health_subscription();
 
   battery_callback(battery_state_service_peek());
-  bt_callback(connection_service_peek_pebble_app_connection());
 
   app_message_register_inbox_received(inbox_received_handler);
   app_message_register_inbox_dropped(inbox_dropped_handler);
@@ -588,7 +680,7 @@ static void init() {
 
   // Ask for weather straight away; the tick handler retries if this one is
   // lost or the phone isn't listening yet.
-  request_weather();
+  request_weather_now();
 }
 
 static void deinit() {
